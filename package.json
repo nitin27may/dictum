@@ -18,7 +18,7 @@
     "@tauri-apps/plugin-global-shortcut": "^2.4.1",
     "@tauri-apps/plugin-store": "^2.5.1",
     "framer-motion": "^14.14.0",
-    "openai": "^7.71.0",
+    "openai": "^7.74.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zod": "^4.6.7",
@@ -32,7 +32,7 @@
     "@vitejs/plugin-react": "^6.3.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
-    "vite": "^8.4.1"
+    "vite": "^8.4.2"
   },
   "packageManager": "pnpm@10.33.0",
   "pnpm": {
