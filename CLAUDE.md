@@ -5,8 +5,8 @@
 - **UI**: React 19, TypeScript 6 strict mode, Vite 8, Tailwind CSS 4, Framer Motion
 - **State**: Zustand 5 (stores), Zod 4 (validation/schemas)
 - **Audio**: cpal (Rust, 16kHz mono f32), hound (WAV encoding)
-- **AI**: Azure OpenAI Whisper (primary), OpenAI API (fallback)
-- **HTTP**: reqwest (Rust, multipart)
+- **AI**: OpenAI Whisper, Azure OpenAI (Whisper/gpt-4o-transcribe), Azure AI Speech (fast transcription + live WebSocket streaming)
+- **HTTP**: reqwest (Rust, multipart), tokio-tungstenite (Azure Speech live stream)
 
 ## Architecture Decisions
 
@@ -49,7 +49,9 @@ RECORDING → [released ≥ 200ms] → PROCESSING → SUCCESS | ERROR → IDLE
 |------|------|
 | `src-tauri/src/main.rs` | Entry point, tray setup, window positioning |
 | `src-tauri/src/lib.rs` | App builder, command registration, AppState |
-| `src-tauri/src/audio/capture.rs` | cpal stream, level events, buffer Vec<f32> |
+| `src-tauri/src/flow.rs` | Hot path: press → record → (live stream) → transcribe → inject; provider routing |
+| `src-tauri/src/speech_stream.rs` | Azure AI Speech live WebSocket client (partials → `transcript-live` event) |
+| `src-tauri/src/audio/capture.rs` | cpal stream, level events, buffer Vec<f32>, 16kHz mono live feed |
 | `src-tauri/src/audio/encoder.rs` | f32 PCM → WAV bytes (hound) |
 | `src-tauri/src/hotkey/mod.rs` | Global shortcut registration |
 | `src-tauri/src/injection/macos.rs` | Clipboard save/set/paste/restore |
@@ -81,3 +83,8 @@ pnpm run type-check      # TypeScript check without build
 - Electron app injection (VS Code, Slack): clipboard paste is the only reliable method
 - Windows distribution: EV code signing cert required (~$400/yr)
 - `set_ignore_cursor_events(true)` required on overlay or it blocks mouse events
+
+## Live Transcription & Releases
+- Live text only for Azure Cognitive Services with `speechLiveText` on and a fixed `speechLocale`; any streaming failure falls back to batch REST transcription. Final text is pasted once on release.
+- Version lives in `src-tauri/tauri.conf.json` (+ `Cargo.toml`, `package.json`); never hardcode it in `Info.plist` or the UI. Record changes in `CHANGELOG.md`.
+- Ad-hoc signed rebuilds lose Accessibility trust — `tccutil reset Accessibility com.northbridge.dictum`, re-add the app.

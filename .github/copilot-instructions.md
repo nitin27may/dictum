@@ -22,6 +22,8 @@ Tauri 2.x desktop app: Rust backend for system-level concerns, React/TypeScript 
 3. **Text injection** — clipboard save → set text → Cmd+V paste → restore clipboard (500ms window)
 4. **Tauri commands** — thin wrappers in `src-tauri/src/commands/` exposing Rust to TypeScript
 
+The record → transcribe → inject hot path runs in `src-tauri/src/flow.rs`. For Azure Cognitive Services, `speech_stream.rs` streams mic audio over WebSocket and emits `transcript-live` events to the overlay; on any failure it falls back to batch REST transcription.
+
 ### Data Flow
 ```
 Rust emits events → useRecordingFlow hook listens → Zustand store updates → React renders

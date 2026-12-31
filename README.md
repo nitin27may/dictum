@@ -111,6 +111,14 @@ pnpm run tauri build
 
 The `.dmg` and `.app` bundle appear in `src-tauri/target/release/bundle/`.
 
+To install or upgrade, quit Dictum, open the `.dmg`, drag Dictum onto Applications and choose **Replace**. There is no auto-update; a new version replaces the old one by drag-and-drop.
+
+> Local builds are ad-hoc signed, so every rebuild gets a new code signature and macOS drops the Accessibility approval. After installing a new build, remove Dictum from **Privacy & Security → Accessibility**, add `/Applications/Dictum.app` again and relaunch (or run `tccutil reset Accessibility com.northbridge.dictum` first).
+
+### Releasing a new version
+
+Bump the version in `src-tauri/tauri.conf.json` (the source for the app bundle and the About tab), `src-tauri/Cargo.toml` and `package.json`, and add an entry to [`CHANGELOG.md`](CHANGELOG.md). Don't hardcode `CFBundleShortVersionString`/`CFBundleVersion` in `src-tauri/Info.plist` — Tauri fills them from `tauri.conf.json`.
+
 ---
 
 ## Project structure
@@ -138,8 +146,9 @@ dictum/
     ├── lib.rs                    # App builder, tray, window positioning, command registration
     ├── flow.rs                   # Full recording lifecycle (press → stop → transcribe → inject)
     ├── keywords.rs               # Smart keyword detection and GPT rephrase
+    ├── speech_stream.rs          # Live Azure AI Speech transcription over WebSocket
     ├── audio/
-     │   ├── capture.rs            # cpal stream, RMS level events, configurable recording buffer
+    │   ├── capture.rs            # cpal stream, RMS level events, recording buffer, live 16kHz feed
     │   └── encoder.rs            # f32 PCM → WAV bytes (hound)
     ├── hotkey/mod.rs             # Global shortcut registration (main thread)
     ├── injection/
@@ -173,6 +182,24 @@ hotkey release
 ```
 
 Moving the hot path to Rust eliminates fragile async IPC setup in a hidden overlay window.
+
+### Live transcription (Azure Cognitive Services)
+
+When the provider is Azure Cognitive Services, Live Transcription is on and a locale is set, `flow.rs` also opens a WebSocket to Azure AI Speech (`speech_stream.rs`) on hotkey press:
+
+```
+hotkey press
+  └─ capture.rs forwards each mic chunk, downmixed/resampled to 16kHz mono
+       └─ speech_stream.rs streams PCM16 to wss://…/speech/recognition/conversation/cognitiveservices/v1
+            └─ speech.hypothesis / speech.phrase → "transcript-live" event → overlay text
+hotkey release
+  └─ end-of-audio → wait for turn.end (≤8s) → use streamed text
+       └─ on error / empty / timeout → fall back to the batch REST call above
+```
+
+- Custom-domain endpoints (`*.cognitiveservices.azure.com`) answer with a 301 to the regional `*.stt.speech.microsoft.com` host; the redirect target is cached for the session to save ~0.7s per press.
+- The overlay grows into a card showing the last 3 lines: finalised phrases solid, in-progress text dimmed. Text is pasted once, on release — never typed live into the focused app.
+- There is no official Rust Speech SDK; the WebSocket protocol is implemented directly (`speech.config` text message, then length-prefixed binary `audio` messages, empty audio body = end of stream).
 
 ### Text injection
 
@@ -249,7 +276,11 @@ cargo test
 
 ## Known gotchas
 
-**Accessibility permission required** — text injection uses AppleScript (`System Events keystroke`). If the permission is not granted, the overlay will show an error after transcription. Grant it in System Settings → Privacy & Security → Accessibility.
+**Accessibility permission required** — text injection uses AppleScript (`System Events keystroke`). If the permission is not granted, the overlay shows "osascript is not allowed to send keystrokes (1002)" after transcription (the text is still on the clipboard). Grant it in System Settings → Privacy & Security → Accessibility. Locally built apps are ad-hoc signed, so the approval must be re-granted after every rebuild — remove the old entry and add the app again; a switch that looks "on" may belong to a previous build. At startup the log records `Accessibility trusted: true|false`.
+
+**Logs** — `~/Library/Logs/com.northbridge.dictum/Dictum.log` (debug level; network crates are capped at warn/info).
+
+**Duplicate app copies** — macOS LaunchServices may launch any registered copy with the same bundle id (e.g. the `src-tauri/target/.../bundle/macos` build folder). Run only `/Applications/Dictum.app`; unregister stray copies with `lsregister -u <path>` (in `/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/`).
 
 **Clipboard is briefly overwritten** — during injection there is a ~500ms window where the clipboard contains the transcribed text. Binary clipboard contents (images, files) are not preserved — avoided intentionally to prevent double-paste from clipboard managers.
 
@@ -266,12 +297,12 @@ cargo test
 | Layer | Technology |
 |-------|-----------|
 | Desktop runtime | Tauri 2.x |
-| Backend | Rust (tokio async, reqwest, cpal, hound) |
+| Backend | Rust (tokio async, reqwest, tokio-tungstenite, cpal, hound) |
 | Frontend | React 19, TypeScript 6 strict, Vite 8, Tailwind CSS 4, Framer Motion |
 | State | Zustand 5 |
 | Validation | Zod 4 |
 | AI | OpenAI Whisper, GPT-4o-mini (optional) |
-| AI (Azure) | Azure OpenAI Whisper + GPT deployments, Azure AI Speech fast transcription |
+| AI (Azure) | Azure OpenAI Whisper + GPT deployments, Azure AI Speech fast transcription + live streaming |
 | Persistence | tauri-plugin-store |
 | Hotkey | tauri-plugin-global-shortcut + rdev |
 
