@@ -10,7 +10,8 @@ import { WaveformVisualizer } from "./WaveformVisualizer";
 
 export function Overlay() {
   const { phase } = useRecordingFlow();
-  const { audioLevel, durationSecs, error, processingLabel } = useRecordingStore();
+  const { audioLevel, durationSecs, error, processingLabel, liveCommitted, liveInterim, liveActive } =
+    useRecordingStore();
   const reset = useRecordingStore((s) => s.reset);
 
   useAudioLevels(phase === "RECORDING");
@@ -30,6 +31,7 @@ export function Overlay() {
   }, [phase, reset]);
 
   const isVisible = phase !== "IDLE";
+  const hasLiveText = phase === "RECORDING" && liveActive;
 
   return (
     // Full overlay area — transparent, click-through
@@ -38,11 +40,14 @@ export function Overlay() {
         {isVisible && (
           <motion.div
             key="pill"
+            layout
             initial={{ opacity: 0, y: 12, scale: 0.94 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 6, scale: 0.97 }}
             transition={{ type: "spring", stiffness: 420, damping: 32 }}
-            className="flex items-center h-[52px] px-5 rounded-full"
+            className={`flex flex-col justify-center px-5 ${
+              hasLiveText ? "rounded-[22px] py-3 gap-2 w-[460px]" : "h-[52px] rounded-full"
+            }`}
             style={{
               background: "rgba(14, 14, 16, 0.93)",
               border: "1px solid rgba(255,255,255,0.09)",
@@ -50,14 +55,15 @@ export function Overlay() {
               backdropFilter: "blur(20px)",
               WebkitBackdropFilter: "blur(20px)",
               minWidth: 160,
-              maxWidth: 380,
+              maxWidth: hasLiveText ? 460 : 380,
             }}
           >
+            {hasLiveText && <LiveTranscript committed={liveCommitted} interim={liveInterim} />}
             <AnimatePresence mode="wait">
               {phase === "RECORDING" && (
                 <motion.div
                   key="recording"
-                  className="flex items-center gap-3"
+                  className="flex items-center justify-center gap-3"
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
@@ -128,6 +134,25 @@ export function Overlay() {
         )}
       </AnimatePresence>
     </div>
+  );
+}
+
+/** Last ~3 lines of the live transcript; finalised words solid, in-progress dimmed. */
+function LiveTranscript({ committed, interim }: { committed: string; interim: string }) {
+  return (
+    <motion.div
+      layout="position"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      className="flex flex-col justify-end overflow-hidden text-[13px] leading-[19px] max-h-[57px]"
+    >
+      <p className="break-words">
+        {!committed && !interim && <span className="text-white/35">Listening…</span>}
+        <span className="text-white/90">{committed}</span>
+        {committed && interim ? " " : ""}
+        <span className="text-white/45">{interim}</span>
+      </p>
+    </motion.div>
   );
 }
 

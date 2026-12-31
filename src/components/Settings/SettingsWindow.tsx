@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { enable, disable, isEnabled } from "@tauri-apps/plugin-autostart";
-import { getAudioDevices, registerHotkey, setAudioDevice } from "../../services/tauri-bridge";
+import { getAppVersion, getAudioDevices, registerHotkey, setAudioDevice } from "../../services/tauri-bridge";
 import { useSettingsStore } from "../../store/settingsStore";
 import { ApiConfigSection } from "./ApiConfigSection";
 import { HotkeyCapture } from "./HotkeyCapture";
@@ -300,11 +300,16 @@ function PermissionRow({
 }
 
 function AboutSection() {
+  const [version, setVersion] = useState<string | null>(null);
+  useEffect(() => {
+    getAppVersion().then(setVersion).catch(() => setVersion(null));
+  }, []);
+
   return (
     <div className="space-y-4 text-sm text-zinc-400">
       <div>
         <p className="text-zinc-100 font-semibold text-base">Dictum</p>
-        <p className="text-zinc-500 mt-1">Version 0.1.0</p>
+        {version && <p className="text-zinc-500 mt-1">Version {version}</p>}
       </div>
       <p>
         Push-to-talk speech-to-text. Hold the hotkey to record, release to
@@ -314,7 +319,7 @@ function AboutSection() {
         <p className="text-zinc-500 text-xs uppercase tracking-wider font-medium">
           Stack
         </p>
-        <p>Tauri 2 · React · Rust · OpenAI Whisper</p>
+        <p>Tauri 2 · React · Rust · OpenAI / Azure OpenAI / Azure AI Speech</p>
       </div>
     </div>
   );

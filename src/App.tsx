@@ -30,8 +30,29 @@ function pushApiConfig(api: ApiConfig) {
   if (import.meta.env.VITE_AZURE_API_VERSION) {
     config.azure = { ...config.azure, apiVersion: import.meta.env.VITE_AZURE_API_VERSION };
   }
+  if (!config.azure.speechEndpoint && import.meta.env.VITE_AZURE_COGNITIVE_SERVICES_ENDPOINT) {
+    config.azure = { ...config.azure, speechEndpoint: import.meta.env.VITE_AZURE_COGNITIVE_SERVICES_ENDPOINT };
+  }
+  if (!config.azure.speechApiKey && import.meta.env.VITE_AZURE_SPEECH_API_KEY) {
+    config.azure = { ...config.azure, speechApiKey: import.meta.env.VITE_AZURE_SPEECH_API_KEY };
+  }
+  const envService = import.meta.env.VITE_AZURE_TRANSCRIPTION_SERVICE;
+  if (envService === "whisper" || envService === "speech") {
+    config.azure = { ...config.azure, transcriptionService: envService };
+  }
+  if (import.meta.env.VITE_AZURE_SPEECH_LOCALE !== undefined) {
+    config.azure = { ...config.azure, speechLocale: import.meta.env.VITE_AZURE_SPEECH_LOCALE };
+  }
+  if (import.meta.env.VITE_AZURE_SPEECH_API_VERSION) {
+    config.azure = { ...config.azure, speechApiVersion: import.meta.env.VITE_AZURE_SPEECH_API_VERSION };
+  }
   // Auto-select azure provider if azure keys are set but no explicit provider chosen via UI
-  if (config.provider === "openai" && !config.openai.apiKey && config.azure.apiKey && config.azure.endpoint) {
+  if (
+    config.provider === "openai" &&
+    !config.openai.apiKey &&
+    (config.azure.apiKey || config.azure.speechApiKey) &&
+    (config.azure.endpoint || config.azure.speechEndpoint)
+  ) {
     config.provider = "azure";
   }
   invoke("set_api_config", { config }).catch(console.error);

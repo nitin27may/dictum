@@ -3,6 +3,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, SampleFormat, Stream, StreamConfig};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
+use tokio::sync::mpsc::UnboundedSender;
 
 const SAMPLE_RATE: u32 = 16_000;
 const CHANNELS: u16 = 1;
@@ -33,7 +34,13 @@ impl AudioCapture {
         }
     }
 
-    pub fn start(&mut self, app_handle: AppHandle) -> Result<()> {
+    /// Starts capture. When `live_sink` is given, every audio chunk is also forwarded
+    /// to it as 16 kHz mono (converted from the device format); returns whether it is attached.
+    pub fn start(
+        &mut self,
+        app_handle: AppHandle,
+        live_sink: Option<UnboundedSender<Vec<f32>>>,
+    ) -> Result<bool> {
         let host = cpal::default_host();
         let device = self.find_device(&host)?;
         log::info!(
@@ -42,6 +49,17 @@ impl AudioCapture {
         );
         let (config, sample_rate) = self.find_config(&device)?;
         self.actual_sample_rate = sample_rate;
+
+        let live_attached = live_sink.is_some();
+        let mut live = live_sink.map(|sink| {
+            if sample_rate != SAMPLE_RATE || config.channels != CHANNELS {
+                log::info!(
+                    "Live audio converted from {}Hz/{}ch to {}Hz mono",
+                    sample_rate, config.channels, SAMPLE_RATE
+                );
+            }
+            (sink, Downsampler::new(sample_rate, config.channels, SAMPLE_RATE))
+        });
 
         let buffer = Arc::clone(&self.buffer);
         let buffer_for_level = Arc::clone(&self.buffer);
@@ -53,10 +71,16 @@ impl AudioCapture {
         let emit_interval = std::time::Duration::from_millis(LEVEL_EMIT_INTERVAL_MS);
 
         let stream = device.build_input_stream(
-            config,
+            config.clone(),
             move |data: &[f32], _: &cpal::InputCallbackInfo| {
                 if let Ok(mut buf) = buffer.lock() {
                     buf.extend_from_slice(data);
+                }
+                if let Some((sink, resampler)) = live.as_mut() {
+                    let chunk = resampler.process(data);
+                    if !chunk.is_empty() {
+                        let _ = sink.send(chunk);
+                    }
                 }
                 let now = std::time::Instant::now();
                 if now.duration_since(last_level_emit) >= emit_interval {
@@ -90,7 +114,7 @@ impl AudioCapture {
             }
         });
 
-        Ok(())
+        Ok(live_attached)
     }
 
     /// Stops capture and returns (samples, sample_rate).
@@ -165,6 +189,49 @@ fn device_label(device: &Device) -> String {
     device_name(device).unwrap_or_else(|| "unknown".into())
 }
 
+/// Streaming interleaved → mono conversion plus box-filter downsampling
+/// (averages the input samples covered by each output sample).
+struct Downsampler {
+    channels: usize,
+    step: f64,
+    pos: f64,
+    acc: f32,
+    count: u32,
+    passthrough: bool,
+}
+
+impl Downsampler {
+    fn new(in_rate: u32, channels: u16, out_rate: u32) -> Self {
+        Self {
+            channels: channels.max(1) as usize,
+            step: in_rate as f64 / out_rate as f64,
+            pos: 0.0,
+            acc: 0.0,
+            count: 0,
+            passthrough: in_rate == out_rate && channels == 1,
+        }
+    }
+
+    fn process(&mut self, interleaved: &[f32]) -> Vec<f32> {
+        if self.passthrough {
+            return interleaved.to_vec();
+        }
+        let mut out = Vec::with_capacity((interleaved.len() as f64 / self.step) as usize + 1);
+        for frame in interleaved.chunks(self.channels) {
+            self.acc += frame.iter().sum::<f32>() / frame.len() as f32;
+            self.count += 1;
+            self.pos += 1.0;
+            if self.pos >= self.step {
+                self.pos -= self.step;
+                out.push(self.acc / self.count as f32);
+                self.acc = 0.0;
+                self.count = 0;
+            }
+        }
+        out
+    }
+}
+
 fn compute_rms(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;
@@ -180,4 +247,26 @@ pub fn list_input_devices() -> Result<Vec<String>> {
         .filter_map(|d| device_name(&d))
         .collect();
     Ok(devices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Downsampler;
+
+    #[test]
+    fn downsamples_48k_stereo_to_16k_mono_across_chunks() {
+        let mut d = Downsampler::new(48_000, 2, 16_000);
+        // 4800 stereo frames (0.1 s) split into uneven chunks → 1600 mono samples.
+        let frames: Vec<f32> = (0..4800).flat_map(|i| [i as f32, i as f32 + 2.0]).collect();
+        let mut out = d.process(&frames[..1000]);
+        out.extend(d.process(&frames[1000..]));
+        assert_eq!(out.len(), 1600);
+        assert_eq!(out[0], 2.0); // mean of frames 0..3 mixed to mono: (1+2+3)/3
+    }
+
+    #[test]
+    fn passthrough_at_16k_mono() {
+        let mut d = Downsampler::new(16_000, 1, 16_000);
+        assert_eq!(d.process(&[0.1, 0.2]), vec![0.1, 0.2]);
+    }
 }

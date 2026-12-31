@@ -10,9 +10,19 @@ export function ApiConfigSection() {
 
   const api = settings.api;
   const provider = api.provider;
+  const azureService = api.azure.transcriptionService;
 
-  const handleProviderChange = (p: "openai" | "azure") => {
-    save({ api: { ...api, provider: p } });
+  type ProviderChoice = "openai" | "azure-openai" | "azure-speech";
+  const providerChoice: ProviderChoice =
+    provider === "openai" ? "openai" : azureService === "speech" ? "azure-speech" : "azure-openai";
+
+  const handleProviderChange = (choice: ProviderChoice) => {
+    if (choice === "openai") {
+      save({ api: { ...api, provider: "openai" } });
+    } else {
+      const transcriptionService = choice === "azure-speech" ? "speech" : "whisper";
+      save({ api: { ...api, provider: "azure", azure: { ...api.azure, transcriptionService } } });
+    }
     setTestResult(null);
   };
 
@@ -21,7 +31,7 @@ export function ApiConfigSection() {
     setTestResult(null);
   };
 
-  const handleAzureFieldChange = (field: keyof ApiConfig["azure"], value: string) => {
+  const handleAzureFieldChange = (field: keyof ApiConfig["azure"], value: string | boolean) => {
     save({ api: { ...api, azure: { ...api.azure, [field]: value } } });
     setTestResult(null);
   };
@@ -62,18 +72,24 @@ export function ApiConfigSection() {
           Provider
         </label>
         <div className="flex gap-2">
-          {(["openai", "azure"] as const).map((p) => (
+          {(
+            [
+              ["openai", "OpenAI"],
+              ["azure-openai", "Azure OpenAI"],
+              ["azure-speech", "Azure Cognitive Services"],
+            ] as const
+          ).map(([value, label]) => (
             <button
-              key={p}
+              key={value}
               type="button"
-              onClick={() => handleProviderChange(p)}
+              onClick={() => handleProviderChange(value)}
               className={`px-4 py-2 rounded-md text-sm font-medium transition-all ${
-                provider === p
+                providerChoice === value
                   ? "bg-teal-600 text-white"
                   : "bg-zinc-800 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-700"
               }`}
             >
-              {p === "openai" ? "OpenAI" : "Azure OpenAI"}
+              {label}
             </button>
           ))}
         </div>
@@ -108,8 +124,8 @@ export function ApiConfigSection() {
         </div>
       )}
 
-      {/* Azure config */}
-      {provider === "azure" && (
+      {/* Azure OpenAI config */}
+      {providerChoice === "azure-openai" && (
         <div className="space-y-4">
           <Field label="Endpoint">
             <input
@@ -147,6 +163,61 @@ export function ApiConfigSection() {
         </div>
       )}
 
+      {/* Azure Cognitive Services (Speech) config */}
+      {providerChoice === "azure-speech" && (
+        <div className="space-y-4">
+          <Field label="Endpoint">
+            <input
+              type="url"
+              value={api.azure.speechEndpoint ?? ""}
+              onChange={(e) => handleAzureFieldChange("speechEndpoint", e.target.value)}
+              placeholder="https://your-resource.cognitiveservices.azure.com"
+              className="input-field"
+            />
+          </Field>
+          <Field label="API Key">
+            <input
+              type="password"
+              value={api.azure.speechApiKey ?? ""}
+              onChange={(e) => handleAzureFieldChange("speechApiKey", e.target.value)}
+              placeholder={api.azure.apiKey ? "Using the Azure OpenAI key" : ""}
+              className="input-field"
+            />
+          </Field>
+          <Field label="Locale">
+            <input
+              type="text"
+              value={api.azure.speechLocale}
+              onChange={(e) => handleAzureFieldChange("speechLocale", e.target.value)}
+              placeholder="en-US (leave empty to auto-detect)"
+              className="input-field"
+            />
+          </Field>
+          <div className="flex items-center justify-between">
+            <div>
+              <label className="block text-xs font-medium text-zinc-400 uppercase tracking-wider">
+                Live Transcription
+              </label>
+              <p className="text-xs text-zinc-500 mt-0.5">
+                Show words in the overlay while you speak. Needs a locale (not auto-detect).
+              </p>
+            </div>
+            <Switch
+              checked={api.azure.speechLiveText}
+              onChange={(v) => handleAzureFieldChange("speechLiveText", v)}
+            />
+          </div>
+          <Field label="API Version">
+            <input
+              type="text"
+              value={api.azure.speechApiVersion}
+              onChange={(e) => handleAzureFieldChange("speechApiVersion", e.target.value)}
+              className="input-field"
+            />
+          </Field>
+        </div>
+      )}
+
       {/* Smart Keywords */}
       <div className="border-t border-zinc-800 pt-5">
         <div className="flex items-center justify-between mb-2">
@@ -158,21 +229,7 @@ export function ApiConfigSection() {
               Say "rephrase", "format as email", "rephrase as message", etc.
             </p>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={smartKeywords.enabled}
-            onClick={() => handleSmartKeywordsToggle(!smartKeywords.enabled)}
-            className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-              smartKeywords.enabled ? "bg-teal-600" : "bg-zinc-700"
-            }`}
-          >
-            <span
-              className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
-                smartKeywords.enabled ? "translate-x-[18px]" : "translate-x-[3px]"
-              }`}
-            />
-          </button>
+          <Switch checked={smartKeywords.enabled} onChange={handleSmartKeywordsToggle} />
         </div>
 
         {smartKeywords.enabled && (
@@ -199,6 +256,27 @@ export function ApiConfigSection() {
                 />
               </Field>
             )}
+            {providerChoice === "azure-speech" && (
+              <>
+                <Field label="GPT API Version">
+                  <input
+                    type="text"
+                    value={api.azure.apiVersion}
+                    onChange={(e) => handleAzureFieldChange("apiVersion", e.target.value)}
+                    className="input-field"
+                  />
+                </Field>
+                <Field label="Azure OpenAI Endpoint (optional)">
+                  <input
+                    type="url"
+                    value={api.azure.endpoint ?? ""}
+                    onChange={(e) => handleAzureFieldChange("endpoint", e.target.value)}
+                    placeholder="Leave empty to use the Cognitive Services endpoint"
+                    className="input-field"
+                  />
+                </Field>
+              </>
+            )}
           </div>
         )}
       </div>
@@ -222,6 +300,26 @@ export function ApiConfigSection() {
         )}
       </div>
     </div>
+  );
+}
+
+function Switch({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+      className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full transition-colors ${
+        checked ? "bg-teal-600" : "bg-zinc-700"
+      }`}
+    >
+      <span
+        className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+          checked ? "translate-x-[18px]" : "translate-x-[3px]"
+        }`}
+      />
+    </button>
   );
 }
 

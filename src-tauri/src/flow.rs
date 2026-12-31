@@ -51,12 +51,45 @@ pub async fn on_press(app: AppHandle, state: AppState) {
 
     emit_overlay(&app, "recording-started", ());
 
+    let config = state.api_config.lock().await.clone();
+    let live = live_speech_target(&config);
+    let (live_tx, live_rx) = match live {
+        Some(_) => {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            (Some(tx), Some(rx))
+        }
+        None => (None, None),
+    };
+
     let mut capture = state.audio_capture.lock().await;
-    if let Err(e) = capture.start(app.clone()) {
-        log::error!("Failed to start capture: {}", e);
-        emit_overlay(&app, "recording-error", e.to_string());
-        *state.is_recording.lock().await = false;
-        return;
+    let live_attached = match capture.start(app.clone(), live_tx) {
+        Ok(attached) => attached,
+        Err(e) => {
+            log::error!("Failed to start capture: {}", e);
+            emit_overlay(&app, "recording-error", e.to_string());
+            *state.is_recording.lock().await = false;
+            return;
+        }
+    };
+    drop(capture);
+
+    if let (true, Some((endpoint, key, locale)), Some(rx)) = (live_attached, live, live_rx) {
+        let live_app = app.clone();
+        let handle = tauri::async_runtime::spawn(async move {
+            crate::speech_stream::run(&endpoint, &key, &locale, rx, move |t| {
+                emit_overlay(&live_app, "transcript-live", t.clone());
+            })
+            .await
+        });
+        if let Some(old) = state.live_session.lock().await.replace(handle) {
+            old.abort();
+        }
+        // Tells the overlay to open the transcript card right away ("Listening…").
+        emit_overlay(
+            &app,
+            "transcript-live",
+            crate::speech_stream::LiveTranscript { committed: String::new(), interim: String::new() },
+        );
     }
 
     // Duration ticker — emits elapsed seconds every second while recording.
@@ -150,7 +183,12 @@ pub async fn on_release(app: AppHandle, state: AppState) {
     // Read API config from AppState (pushed by JS on startup / settings change)
     let config = state.api_config.lock().await.clone();
 
-    match transcribe(wav_bytes, &config).await {
+    let result = match finish_live_session(&state).await {
+        Some(text) => Ok(text),
+        None => transcribe(wav_bytes, &config).await,
+    };
+
+    match result {
         Ok(text) => {
             let text = text.trim().to_string();
             log::info!("Transcription: \"{}\"", text);
@@ -207,6 +245,51 @@ pub async fn on_release(app: AppHandle, state: AppState) {
         Err(e) => {
             log::error!("Transcription failed: {}", e);
             emit_overlay(&app, "recording-error", e.to_string());
+        }
+    }
+}
+
+// ── Live transcription ───────────────────────────────────────────────────────
+
+/// Returns (endpoint, key, locale) when live Azure Speech streaming applies:
+/// provider azure + Cognitive Services, live text enabled, and a fixed locale
+/// (auto-detect needs the batch API).
+fn live_speech_target(config: &Value) -> Option<(String, String, String)> {
+    if config["provider"].as_str() != Some("azure") || azure_service(config) != AzureService::Speech {
+        return None;
+    }
+    if config["azure"]["speechLiveText"].as_bool() == Some(false) {
+        return None;
+    }
+    let locale = non_empty(&config["azure"]["speechLocale"])?.to_string();
+    let (endpoint, key) = azure_target(config, &AzureService::Speech).ok()?;
+    Some((endpoint, key, locale))
+}
+
+/// Waits for the live session's final text. `None` means fall back to batch
+/// transcription (no session, stream error, or nothing recognised).
+async fn finish_live_session(state: &AppState) -> Option<String> {
+    let handle = state.live_session.lock().await.take()?;
+    match tokio::time::timeout(Duration::from_secs(10), handle).await {
+        Ok(Ok(Ok(text))) if !text.trim().is_empty() => {
+            log::info!("Using live transcription result");
+            Some(text)
+        }
+        Ok(Ok(Ok(_))) => {
+            log::info!("Live transcription returned no text, falling back to batch");
+            None
+        }
+        Ok(Ok(Err(e))) => {
+            log::warn!("Live transcription failed ({e}), falling back to batch");
+            None
+        }
+        Ok(Err(e)) => {
+            log::warn!("Live transcription task ended unexpectedly ({e}), falling back to batch");
+            None
+        }
+        Err(_) => {
+            log::warn!("Live transcription timed out, falling back to batch");
+            None
         }
     }
 }
@@ -281,16 +364,158 @@ async fn transcribe_openai(wav_bytes: Vec<u8>, config: &Value) -> Result<String>
         .ok_or_else(|| anyhow!("No text field in API response"))
 }
 
-async fn transcribe_azure(wav_bytes: Vec<u8>, config: &Value) -> Result<String> {
-    let endpoint = config["azure"]["endpoint"]
-        .as_str()
-        .ok_or_else(|| anyhow!("Azure endpoint not configured"))?
-        .trim_end_matches('/');
+/// Azure speech-to-text engine, chosen by `azure.transcriptionService`.
+#[derive(Debug, PartialEq, Eq)]
+enum AzureService {
+    /// Azure OpenAI / Foundry Whisper deployment on `azure.endpoint`.
+    Whisper,
+    /// Azure AI Speech (Cognitive Services) fast transcription on `azure.speechEndpoint`.
+    Speech,
+}
 
-    let api_key = config["azure"]["apiKey"]
-        .as_str()
+fn azure_service(config: &Value) -> AzureService {
+    match config["azure"]["transcriptionService"].as_str() {
+        Some("speech") => AzureService::Speech,
+        _ => AzureService::Whisper,
+    }
+}
+
+fn non_empty<'a>(v: &'a Value) -> Option<&'a str> {
+    v.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Resolves (endpoint, key) for the selected Azure engine.
+/// Speech prefers `speechEndpoint`/`speechApiKey` and falls back to `endpoint`/`apiKey`
+/// (a Foundry / AI Services resource serves both under one host and key).
+fn azure_target(config: &Value, service: &AzureService) -> Result<(String, String)> {
+    let azure = &config["azure"];
+    let (endpoint, key) = match service {
+        AzureService::Whisper => (non_empty(&azure["endpoint"]), non_empty(&azure["apiKey"])),
+        AzureService::Speech => (
+            non_empty(&azure["speechEndpoint"]).or_else(|| non_empty(&azure["endpoint"])),
+            non_empty(&azure["speechApiKey"]).or_else(|| non_empty(&azure["apiKey"])),
+        ),
+    };
+    let label = match service {
+        AzureService::Whisper => "Azure OpenAI",
+        AzureService::Speech => "Azure Speech",
+    };
+    let endpoint = endpoint.ok_or_else(|| anyhow!("{label} endpoint not configured"))?;
+    let key = key.ok_or_else(|| anyhow!("{label} API key not configured"))?;
+    Ok((endpoint.trim_end_matches('/').to_string(), key.to_string()))
+}
+
+/// GPT deployments live on the Azure OpenAI endpoint; when only Cognitive Services is
+/// configured, use that host (AI Services resources serve OpenAI deployments too).
+fn azure_gpt_target(config: &Value) -> Result<(String, String)> {
+    let azure = &config["azure"];
+    let endpoint = non_empty(&azure["endpoint"])
+        .or_else(|| non_empty(&azure["speechEndpoint"]))
+        .ok_or_else(|| anyhow!("Azure endpoint not configured"))?;
+    let key = non_empty(&azure["apiKey"])
+        .or_else(|| non_empty(&azure["speechApiKey"]))
         .ok_or_else(|| anyhow!("Azure API key not configured"))?;
+    Ok((endpoint.trim_end_matches('/').to_string(), key.to_string()))
+}
 
+async fn transcribe_azure(wav_bytes: Vec<u8>, config: &Value) -> Result<String> {
+    let service = azure_service(config);
+    let (endpoint, api_key) = azure_target(config, &service)?;
+    match service {
+        AzureService::Speech => transcribe_azure_speech(wav_bytes, &endpoint, &api_key, config).await,
+        AzureService::Whisper => transcribe_azure_openai(wav_bytes, &endpoint, &api_key, config).await,
+    }
+}
+
+/// Azure AI Speech fast transcription:
+/// POST {endpoint}/speechtotext/transcriptions:transcribe?api-version=…
+async fn transcribe_azure_speech(
+    wav_bytes: Vec<u8>,
+    endpoint: &str,
+    api_key: &str,
+    config: &Value,
+) -> Result<String> {
+    let api_version = config["azure"]["speechApiVersion"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("2025-10-15");
+
+    let locale = config["azure"]["speechLocale"]
+        .as_str()
+        .map(str::trim)
+        .unwrap_or("en-US");
+
+    let url = format!(
+        "{}/speechtotext/transcriptions:transcribe?api-version={}",
+        endpoint, api_version
+    );
+
+    // Empty locale → omit `locales` so the service auto-detects the language.
+    let definition = if locale.is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::json!({ "locales": [locale] })
+    };
+
+    let audio_part = reqwest::multipart::Part::bytes(wav_bytes)
+        .file_name("audio.wav")
+        .mime_str("audio/wav")?;
+
+    let form = reqwest::multipart::Form::new()
+        .part("audio", audio_part)
+        .text("definition", definition.to_string());
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()?;
+
+    let resp = client
+        .post(&url)
+        .header("Ocp-Apim-Subscription-Key", api_key)
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| anyhow!("Request failed: {}", e))?;
+
+    let status = resp.status();
+    let raw = resp
+        .text()
+        .await
+        .map_err(|e| anyhow!("Failed to read response: {}", e))?;
+    let body: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+
+    if !status.is_success() {
+        let msg = body["error"]["message"]
+            .as_str()
+            .or_else(|| body["message"].as_str())
+            .unwrap_or(raw.as_str());
+        return Err(anyhow!("Azure Speech error {}: {}", status, msg));
+    }
+
+    parse_speech_text(&body)
+}
+
+/// Extracts the transcript from a fast-transcription response.
+/// Missing/empty `combinedPhrases` (silence) yields an empty string.
+fn parse_speech_text(body: &Value) -> Result<String> {
+    Ok(body["combinedPhrases"]
+        .as_array()
+        .map(|phrases| {
+            phrases
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default())
+}
+
+async fn transcribe_azure_openai(
+    wav_bytes: Vec<u8>,
+    endpoint: &str,
+    api_key: &str,
+    config: &Value,
+) -> Result<String> {
     let deployment = config["azure"]["whisperDeployment"]
         .as_str()
         .unwrap_or("whisper");
@@ -508,14 +733,8 @@ async fn rephrase_openai(text: &str, action: &str, format: Option<&str>, config:
 }
 
 async fn rephrase_azure(text: &str, action: &str, format: Option<&str>, config: &Value) -> Result<String> {
-    let endpoint = config["azure"]["endpoint"]
-        .as_str()
-        .ok_or_else(|| anyhow!("Azure endpoint not configured"))?
-        .trim_end_matches('/');
-
-    let api_key = config["azure"]["apiKey"]
-        .as_str()
-        .ok_or_else(|| anyhow!("Azure API key not configured"))?;
+    let (endpoint, api_key) = azure_gpt_target(config)?;
+    let (endpoint, api_key) = (endpoint.as_str(), api_key.as_str());
 
     let deployment = config["azure"]["gptDeployment"]
         .as_str()
@@ -580,5 +799,87 @@ fn emit_overlay<S: serde::Serialize + Clone>(app: &AppHandle, event: &str, paylo
         }
     } else {
         log::error!("emit_overlay: overlay window not found for '{}'", event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn defaults_to_whisper_on_foundry_endpoint() {
+        let cfg = json!({ "azure": {
+            "endpoint": "https://res.openai.azure.com/", "apiKey": "k",
+            "speechEndpoint": "https://res.cognitiveservices.azure.com" } });
+        let service = azure_service(&cfg);
+        assert_eq!(service, AzureService::Whisper);
+        assert_eq!(
+            azure_target(&cfg, &service).unwrap(),
+            ("https://res.openai.azure.com".to_string(), "k".to_string())
+        );
+    }
+
+    #[test]
+    fn speech_uses_speech_endpoint_and_falls_back_to_shared_key() {
+        let cfg = json!({ "azure": {
+            "transcriptionService": "speech",
+            "endpoint": "https://res.openai.azure.com", "apiKey": "k",
+            "speechEndpoint": " https://res.cognitiveservices.azure.com/ ", "speechApiKey": "" } });
+        let service = azure_service(&cfg);
+        assert_eq!(service, AzureService::Speech);
+        assert_eq!(
+            azure_target(&cfg, &service).unwrap(),
+            ("https://res.cognitiveservices.azure.com".to_string(), "k".to_string())
+        );
+    }
+
+    #[test]
+    fn speech_prefers_dedicated_key_and_falls_back_to_main_endpoint() {
+        let cfg = json!({ "azure": {
+            "transcriptionService": "speech",
+            "endpoint": "https://res.cognitiveservices.azure.com", "apiKey": "k",
+            "speechApiKey": "sk" } });
+        assert_eq!(
+            azure_target(&cfg, &AzureService::Speech).unwrap(),
+            ("https://res.cognitiveservices.azure.com".to_string(), "sk".to_string())
+        );
+    }
+
+    #[test]
+    fn missing_speech_endpoint_is_reported() {
+        let cfg = json!({ "azure": { "transcriptionService": "speech", "apiKey": "k" } });
+        let err = azure_target(&cfg, &AzureService::Speech).unwrap_err().to_string();
+        assert_eq!(err, "Azure Speech endpoint not configured");
+    }
+
+    #[test]
+    fn gpt_target_falls_back_to_speech_endpoint_and_key() {
+        let cfg = json!({ "azure": {
+            "speechEndpoint": "https://res.cognitiveservices.azure.com/",
+            "speechApiKey": "skey"
+        }});
+        let (endpoint, key) = azure_gpt_target(&cfg).unwrap();
+        assert_eq!(endpoint, "https://res.cognitiveservices.azure.com");
+        assert_eq!(key, "skey");
+
+        let cfg = json!({ "azure": {
+            "endpoint": "https://res.openai.azure.com",
+            "apiKey": "okey",
+            "speechEndpoint": "https://res.cognitiveservices.azure.com"
+        }});
+        assert_eq!(azure_gpt_target(&cfg).unwrap(), ("https://res.openai.azure.com".into(), "okey".into()));
+    }
+
+    #[test]
+    fn parses_speech_combined_phrases() {
+        let body = json!({ "combinedPhrases": [{ "text": "Hello world." }] });
+        assert_eq!(parse_speech_text(&body).unwrap(), "Hello world.");
+    }
+
+    #[test]
+    fn speech_silence_yields_empty_text() {
+        assert_eq!(parse_speech_text(&json!({ "combinedPhrases": [] })).unwrap(), "");
+        assert_eq!(parse_speech_text(&json!({ "durationMilliseconds": 0 })).unwrap(), "");
     }
 }

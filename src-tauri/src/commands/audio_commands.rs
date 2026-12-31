@@ -8,7 +8,7 @@ pub async fn start_recording(app: AppHandle, state: State<'_, AppState>) -> Resu
     if capture.is_recording() {
         return Err("Already recording".to_string());
     }
-    capture.start(app).map_err(|e| {
+    capture.start(app, None).map(|_| ()).map_err(|e| {
         log::error!("Failed to start recording: {}", e);
         e.to_string()
     })

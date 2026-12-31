@@ -14,6 +14,11 @@ export interface RecordingState {
   error: string | null;
   charCount: number;
   processingLabel: string;
+  /** Live transcription (Azure Speech streaming): finalised and in-progress text */
+  liveCommitted: string;
+  liveInterim: string;
+  /** True once a live session has started for the current recording */
+  liveActive: boolean;
 }
 
 export interface RecordingStore extends RecordingState {
@@ -24,6 +29,7 @@ export interface RecordingStore extends RecordingState {
   reset: () => void;
   setAudioLevel: (level: number) => void;
   setDuration: (secs: number) => void;
+  setLiveTranscript: (committed: string, interim: string) => void;
 }
 
 export const INITIAL_RECORDING_STATE: RecordingState = {
@@ -35,4 +41,7 @@ export const INITIAL_RECORDING_STATE: RecordingState = {
   error: null,
   charCount: 0,
   processingLabel: "Transcribing",
+  liveCommitted: "",
+  liveInterim: "",
+  liveActive: false,
 };

@@ -1,6 +1,6 @@
 [package]
 name = "dictum"
-version = "0.1.0"
+version = "0.2.0"
 description = "Push-to-talk speech-to-text desktop app"
 authors = ["Northbridge"]
 edition = "2021"
@@ -34,6 +34,8 @@ log = "0.4"
 tauri-plugin-log = "2"
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.23"
+tokio-tungstenite = { version = "0.29", features = ["native-tls"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"

@@ -119,6 +119,16 @@ pub fn key_name_to_keycode(key: &str) -> Option<u16> {
     }
 }
 
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+}
+
+/// Whether macOS has granted this exact build Accessibility trust (needed to send Cmd+V).
+pub fn is_accessibility_trusted() -> bool {
+    unsafe { AXIsProcessTrusted() }
+}
+
 /// Check if the app has Accessibility permission (required for osascript keystroke).
 pub fn check_accessibility_permission() -> bool {
     let output = Command::new("osascript")

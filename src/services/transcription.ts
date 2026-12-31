@@ -1,14 +1,16 @@
 /**
- * transcription.ts — Speech-to-text via OpenAI or Azure OpenAI Whisper.
+ * transcription.ts — Speech-to-text via OpenAI, Azure OpenAI Whisper, or Azure AI Speech.
  *
  * Pure TypeScript: no Tauri imports. Works in browser, Tauri, and future mobile.
+ * For the Azure provider, `azure.transcriptionService` picks Whisper (Foundry endpoint)
+ * or Azure AI Speech (Cognitive Services endpoint) — see resolveAzureTarget.
  * API key precedence:
  *   1. Settings store (user-configured, persisted)
  *   2. VITE_OPENAI_API_KEY env variable (dev/CI convenience)
  *   3. Throw — require explicit configuration
  */
 
-import { ApiConfig } from "../types/settings";
+import { ApiConfig, resolveAzureTarget } from "../types/settings";
 
 export interface TranscriptionResult {
   text: string;
@@ -81,16 +83,22 @@ async function transcribeWithAzure(
   config: ApiConfig,
   startMs: number
 ): Promise<TranscriptionResult> {
-  const { endpoint, apiKey, whisperDeployment, apiVersion } = config.azure;
+  const { service, endpoint: base, apiKey } = resolveAzureTarget(config.azure);
+  const label = service === "speech" ? "Azure Speech" : "Azure OpenAI";
 
-  if (!endpoint) {
-    throw new TranscriptionError("Azure endpoint is not configured");
+  if (!base) {
+    throw new TranscriptionError(`${label} endpoint is not configured`);
   }
   if (!apiKey) {
-    throw new TranscriptionError("Azure API key is not configured");
+    throw new TranscriptionError(`${label} API key is not configured`);
   }
 
-  const url = `${endpoint.replace(/\/$/, "")}/openai/deployments/${whisperDeployment}/audio/transcriptions?api-version=${apiVersion}`;
+  if (service === "speech") {
+    return transcribeWithAzureSpeech(wavBytes, config, base, apiKey, startMs);
+  }
+
+  const { whisperDeployment, apiVersion } = config.azure;
+  const url = `${base}/openai/deployments/${whisperDeployment}/audio/transcriptions?api-version=${apiVersion}`;
   const formData = buildFormData(wavBytes, whisperDeployment ?? "whisper");
 
   const response = await fetchWithRetry(
@@ -116,6 +124,57 @@ async function transcribeWithAzure(
 
   return {
     text: json.text as string,
+    durationMs: Date.now() - startMs,
+  };
+}
+
+/**
+ * Azure AI Speech fast transcription (Cognitive Services endpoint).
+ * POST {endpoint}/speechtotext/transcriptions:transcribe?api-version=…
+ */
+async function transcribeWithAzureSpeech(
+  wavBytes: Uint8Array,
+  config: ApiConfig,
+  endpoint: string,
+  apiKey: string,
+  startMs: number
+): Promise<TranscriptionResult> {
+  const apiVersion = config.azure.speechApiVersion || "2025-10-15";
+  const locale = config.azure.speechLocale.trim();
+  const url = `${endpoint}/speechtotext/transcriptions:transcribe?api-version=${apiVersion}`;
+
+  const plain = new Uint8Array(wavBytes).buffer as ArrayBuffer;
+  const formData = new FormData();
+  formData.append("audio", new Blob([plain], { type: "audio/wav" }), "audio.wav");
+  formData.append("definition", JSON.stringify(locale ? { locales: [locale] } : {}));
+
+  const response = await fetchWithRetry(
+    url,
+    {
+      method: "POST",
+      headers: { "Ocp-Apim-Subscription-Key": apiKey },
+      body: formData,
+    },
+    { retries: 1, initialDelayMs: 3000 }
+  );
+
+  const raw = await response.text();
+  let json: { combinedPhrases?: { text?: string }[]; error?: { message?: string }; message?: string } = {};
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    // non-JSON error body — surfaced below
+  }
+
+  if (!response.ok) {
+    throw new TranscriptionError(
+      json.error?.message ?? json.message ?? (raw || `Azure Speech error: ${response.status}`),
+      response.status
+    );
+  }
+
+  return {
+    text: (json.combinedPhrases ?? []).map((p) => p.text ?? "").join(" "),
     durationMs: Date.now() - startMs,
   };
 }

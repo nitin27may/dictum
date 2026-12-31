@@ -56,7 +56,7 @@ RECORDING → [released ≥ 200ms] → PROCESSING → SUCCESS | ERROR → IDLE
 | `src-tauri/src/commands/audio_commands.rs` | start_recording, stop_recording, transcribe_audio |
 | `src-tauri/src/commands/injection_commands.rs` | inject_text, check_accessibility_permission |
 | `src-tauri/src/commands/settings_commands.rs` | register_hotkey, get_platform |
-| `src/services/transcription.ts` | Azure OpenAI / OpenAI Whisper API POST |
+| `src/services/transcription.ts` | Azure OpenAI / OpenAI Whisper / Azure AI Speech POST |
 | `src/services/tauri-bridge.ts` | All invoke() wrappers — isolates Tauri from business logic |
 | `src/hooks/useRecordingFlow.ts` | Full recording lifecycle orchestration |
 | `src/store/recordingStore.ts` | Zustand state machine |

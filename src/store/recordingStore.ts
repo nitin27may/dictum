@@ -13,6 +13,9 @@ export const useRecordingStore = create<RecordingStore>((set) => ({
       error: null,
       lastTranscription: null,
       charCount: 0,
+      liveCommitted: "",
+      liveInterim: "",
+      liveActive: false,
     }),
 
   setProcessing: (label?: string) =>
@@ -45,4 +48,7 @@ export const useRecordingStore = create<RecordingStore>((set) => ({
     }),
 
   setDuration: (secs: number) => set({ durationSecs: secs }),
+
+  setLiveTranscript: (committed: string, interim: string) =>
+    set({ liveCommitted: committed, liveInterim: interim, liveActive: true }),
 }));

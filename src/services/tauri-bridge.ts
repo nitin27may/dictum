@@ -6,6 +6,7 @@
  * without touching business logic (Phase 3 mobile support).
  */
 
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, UnlistenFn } from "@tauri-apps/api/event";
 
@@ -87,4 +88,8 @@ export function onAudioLevel(handler: (level: number) => void): Promise<Unlisten
 
 export function onAudioSilenceDetected(handler: () => void): Promise<UnlistenFn> {
   return listen("audio-silence-detected", handler);
+}
+
+export function getAppVersion(): Promise<string> {
+  return getVersion();
 }

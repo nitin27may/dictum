@@ -4,6 +4,7 @@ pub mod flow;
 pub mod hotkey;
 pub mod injection;
 pub mod keywords;
+pub mod speech_stream;
 
 use audio::capture::AudioCapture;
 use commands::{
@@ -45,6 +46,8 @@ pub struct AppState {
     /// True while replaying a consumed keypress — prevents the replayed
     /// CGEvent from retriggering the global shortcut handler.
     pub is_replaying: Arc<AtomicBool>,
+    /// In-flight live transcription (Azure Speech streaming) for the current recording.
+    pub live_session: Arc<Mutex<Option<tauri::async_runtime::JoinHandle<anyhow::Result<String>>>>>,
 }
 
 impl AppState {
@@ -61,6 +64,7 @@ impl AppState {
             }))),
             max_record_secs: Arc::new(Mutex::new(DEFAULT_MAX_RECORD_SECS)),
             is_replaying: Arc::new(AtomicBool::new(false)),
+            live_session: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -75,6 +79,7 @@ impl Clone for AppState {
             api_config: Arc::clone(&self.api_config),
             max_record_secs: Arc::clone(&self.max_record_secs),
             is_replaying: Arc::clone(&self.is_replaying),
+            live_session: Arc::clone(&self.live_session),
         }
     }
 }
@@ -101,7 +106,18 @@ pub fn run() {
     }
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_log::Builder::new().build())
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .level(log::LevelFilter::Debug)
+                // Network/windowing crates log every frame at trace/debug level.
+                .level_for("tungstenite", log::LevelFilter::Warn)
+                .level_for("tokio_tungstenite", log::LevelFilter::Warn)
+                .level_for("reqwest", log::LevelFilter::Info)
+                .level_for("hyper_util", log::LevelFilter::Info)
+                .level_for("tao", log::LevelFilter::Info)
+                .max_file_size(5_000_000)
+                .build(),
+        )
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_shell::init())
@@ -129,6 +145,12 @@ pub fn run() {
         .setup(|app| {
             setup_tray(app)?;
             position_overlay(app)?;
+            #[cfg(target_os = "macos")]
+            log::info!(
+                "Dictum {} — Accessibility trusted: {}",
+                app.package_info().version,
+                injection::macos::is_accessibility_trusted()
+            );
             // Register default hotkey on main thread (macOS requirement)
             hotkey::register_hotkey(&app.handle(), DEFAULT_HOTKEY)?;
             Ok(())
@@ -179,8 +201,8 @@ fn position_overlay(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
             let logical_width = size.width as f64 / scale;
             let logical_height = size.height as f64 / scale;
 
-            let overlay_width = 420.0_f64;
-            let overlay_height = 90.0_f64;
+            let overlay_width = 520.0_f64;
+            let overlay_height = 160.0_f64;
             // 68px above screen bottom clears the Dock on most Macs
             let bottom_margin = 68.0_f64;
 
@@ -201,6 +223,7 @@ fn position_overlay(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
         }
 
         window.set_ignore_cursor_events(true)?;
+        pin_overlay_above_everything(&window);
 
         // Show the overlay. focus:false in tauri.conf.json prevents it from becoming
         // key after the initial startup (first show may grab focus briefly but
@@ -209,6 +232,40 @@ fn position_overlay(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
         log::info!("Overlay window shown (click-through, always-on-top)");
     }
     Ok(())
+}
+
+/// Keeps the recording pill visible above everything: on every Space, over
+/// full-screen apps, and above other floating panels. Tauri's `alwaysOnTop`
+/// alone only uses NSFloatingWindowLevel on the Space the window was created on.
+#[cfg(target_os = "macos")]
+fn pin_overlay_above_everything(window: &tauri::WebviewWindow) {
+    use objc::runtime::Object;
+    use objc::{msg_send, sel, sel_impl};
+
+    // NSWindowCollectionBehavior flags
+    const CAN_JOIN_ALL_SPACES: u64 = 1 << 0;
+    const STATIONARY: u64 = 1 << 4;
+    const IGNORES_CYCLE: u64 = 1 << 6;
+    const FULL_SCREEN_AUXILIARY: u64 = 1 << 8;
+    // NSStatusWindowLevel — above floating panels, below system menus/alerts
+    const STATUS_WINDOW_LEVEL: i64 = 25;
+
+    match window.ns_window() {
+        Ok(ns_window) => unsafe {
+            let ns_window = ns_window as *mut Object;
+            let _: () = msg_send![ns_window, setLevel: STATUS_WINDOW_LEVEL];
+            let _: () = msg_send![
+                ns_window,
+                setCollectionBehavior: CAN_JOIN_ALL_SPACES | STATIONARY | IGNORES_CYCLE | FULL_SCREEN_AUXILIARY
+            ];
+        },
+        Err(e) => log::error!("Failed to get overlay NSWindow: {}", e),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn pin_overlay_above_everything(window: &tauri::WebviewWindow) {
+    let _ = window.set_visible_on_all_workspaces(true);
 }
 
 fn show_settings_window(app: &AppHandle) {

@@ -1,6 +1,6 @@
 # Dictum
 
-Hold a hotkey, speak, release — your words appear wherever your cursor is. Dictum is a macOS menu-bar app that captures audio, transcribes it via OpenAI or Azure OpenAI Whisper, and injects the text directly into the focused application.
+Hold a hotkey, speak, release — your words appear wherever your cursor is. Dictum is a macOS menu-bar app that captures audio, transcribes it via OpenAI Whisper, Azure OpenAI / Foundry, or Azure AI Speech, and injects the text directly into the focused application.
 
 Built with [Tauri 2](https://tauri.app/) (Rust + React/TypeScript).
 
@@ -10,7 +10,7 @@ Built with [Tauri 2](https://tauri.app/) (Rust + React/TypeScript).
 
 1. Hold **Alt+Space** (configurable) for at least 200ms — recording starts
 2. Speak — a waveform overlay shows at the bottom of your screen
-3. Release — audio is encoded and sent to Whisper; text is injected at the cursor
+3. Release — audio is encoded and sent for transcription; text is injected at the cursor
 4. Short taps (<200ms) are ignored and the keypress is passed through to the active app
 
 The entire hot path (record → transcribe → inject) runs in Rust. The overlay window only receives lightweight state events for animation.
@@ -26,7 +26,8 @@ IDLE → [hold ≥ 200ms] → RECORDING → PROCESSING → SUCCESS | ERROR → I
 
 - **Global hotkey** — works system-wide, including in terminals, browsers, Electron apps
 - **Always-on-top overlay** — transparent, click-through, positioned above the Dock
-- **Dual provider** — OpenAI Whisper or Azure OpenAI, switchable per session
+- **Three providers** — **OpenAI** (Whisper API), **Azure OpenAI** (Whisper / gpt-4o-transcribe deployment on your Foundry endpoint), or **Azure Cognitive Services** (Speech fast transcription on your Cognitive Services endpoint)
+- **Live transcription** — with Azure Cognitive Services, words stream into the overlay as you speak (finalised text solid, in-progress text dimmed); the final text is pasted once on release, falling back to standard transcription if streaming fails
 - **Smart Keywords** — say `rephrase as email` or `rewrite as bullet points` mid-dictation; GPT reformats the text before injection
 - **Autostart** — optional login item via macOS LaunchAgent
 - **Tray-only** — no Dock icon; app lives in the menu bar
@@ -79,12 +80,17 @@ Create `.env.local` in the project root:
 # OpenAI
 VITE_OPENAI_API_KEY=sk-...
 
-# Azure OpenAI (optional — overrides provider auto-selection)
+# Azure (optional — overrides provider auto-selection)
 VITE_AZURE_ENDPOINT=https://your-resource.openai.azure.com
 VITE_AZURE_API_KEY=your-azure-key
 VITE_AZURE_WHISPER_DEPLOYMENT=whisper
 VITE_AZURE_GPT_DEPLOYMENT=gpt-4o-mini
 VITE_AZURE_API_VERSION=2024-02-01
+# Azure Cognitive Services speech-to-text (select it in Settings or below)
+VITE_AZURE_COGNITIVE_SERVICES_ENDPOINT=https://your-resource.cognitiveservices.azure.com
+# VITE_AZURE_TRANSCRIPTION_SERVICE=speech   # whisper | speech
+# VITE_AZURE_SPEECH_API_KEY=...             # defaults to VITE_AZURE_API_KEY
+# VITE_AZURE_SPEECH_LOCALE=en-US            # empty = auto-detect
 ```
 
 **Option B — Settings UI (runtime)**
@@ -120,7 +126,7 @@ dictum/
 │   │   ├── useRecordingFlow.ts   # Listens to Rust state events, drives Zustand
 │   │   └── useAudioLevels.ts     # Real-time audio level events → waveform
 │   ├── services/
-│   │   └── transcription.ts      # Pure fetch — OpenAI / Azure Whisper POST
+│   │   └── transcription.ts      # Pure fetch — OpenAI / Azure Whisper / Azure Speech POST
 │   ├── store/
 │   │   ├── recordingStore.ts     # Zustand state machine (IDLE / RECORDING / ...)
 │   │   └── settingsStore.ts      # Settings with Tauri store persistence
@@ -160,7 +166,7 @@ hotkey press
 hotkey release
   └─ stop stream, collect Vec<f32> samples
        └─ encode WAV (hound, 16kHz mono)
-            └─ POST to Whisper API (reqwest multipart)
+            └─ POST to Whisper or Azure Speech (reqwest multipart)
                  └─ [optional] Smart Keywords → GPT rephrase
                       └─ inject text (clipboard + Cmd+V)
                            └─ emit success/error → overlay UI
@@ -197,6 +203,9 @@ All settings are persisted to `~/Library/Application Support/com.northbridge.dic
 | Hotkey | `Alt+Space` | Global push-to-talk trigger |
 | Provider | `openai` | `openai` or `azure` |
 | Whisper model | `whisper-1` | OpenAI model name |
+| Azure speech-to-text | `whisper` | `whisper` (Azure OpenAI) or `speech` (Azure Cognitive Services) |
+| Azure speech locale | `en-US` | Cognitive Services only; empty = auto-detect |
+| Live transcription | on | Cognitive Services only; needs a fixed locale (auto-detect uses standard mode) |
 | GPT model | `gpt-4o-mini` | Used for Smart Keywords rephrasing |
 | Smart Keywords | disabled | Voice-triggered GPT reformatting |
 | Launch at login | disabled | macOS LaunchAgent autostart |
@@ -225,11 +234,16 @@ cargo test
 | Variable | Purpose |
 |----------|---------|
 | `VITE_OPENAI_API_KEY` | OpenAI API key (dev fallback) |
-| `VITE_AZURE_ENDPOINT` | Azure OpenAI resource URL |
+| `VITE_AZURE_ENDPOINT` | Azure OpenAI / Foundry endpoint (Whisper + GPT) |
 | `VITE_AZURE_API_KEY` | Azure subscription key |
 | `VITE_AZURE_WHISPER_DEPLOYMENT` | Azure Whisper deployment name |
 | `VITE_AZURE_GPT_DEPLOYMENT` | Azure GPT deployment name |
-| `VITE_AZURE_API_VERSION` | Azure API version (default `2024-02-01`) |
+| `VITE_AZURE_API_VERSION` | Azure OpenAI API version (default `2024-02-01`) |
+| `VITE_AZURE_TRANSCRIPTION_SERVICE` | `whisper` or `speech` — overrides the Settings choice |
+| `VITE_AZURE_COGNITIVE_SERVICES_ENDPOINT` | Cognitive Services Speech endpoint (falls back to `VITE_AZURE_ENDPOINT`) |
+| `VITE_AZURE_SPEECH_API_KEY` | Speech key (falls back to `VITE_AZURE_API_KEY`) |
+| `VITE_AZURE_SPEECH_LOCALE` | Azure AI Speech locale (default `en-US`, empty = auto-detect) |
+| `VITE_AZURE_SPEECH_API_VERSION` | Azure AI Speech API version (default `2025-10-15`) |
 
 ---
 
@@ -257,7 +271,7 @@ cargo test
 | State | Zustand 5 |
 | Validation | Zod 4 |
 | AI | OpenAI Whisper, GPT-4o-mini (optional) |
-| AI (Azure) | Azure OpenAI Whisper + GPT deployments |
+| AI (Azure) | Azure OpenAI Whisper + GPT deployments, Azure AI Speech fast transcription |
 | Persistence | tauri-plugin-store |
 | Hotkey | tauri-plugin-global-shortcut + rdev |
 

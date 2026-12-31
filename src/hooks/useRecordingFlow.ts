@@ -36,6 +36,13 @@ export function useRecordingFlow() {
       );
 
       unlisteners.push(
+        await win.listen<{ committed: string; interim: string }>("transcript-live", (e) => {
+          if (!mounted) return;
+          store.setLiveTranscript(e.payload.committed, e.payload.interim);
+        })
+      );
+
+      unlisteners.push(
         await win.listen("processing-started", () => {
           if (!mounted) return;
           store.setProcessing("Transcribing");
