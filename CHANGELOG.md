@@ -10,7 +10,7 @@ All notable changes to Dictum are documented here. Versions follow [Semantic Ver
 - Overlay shows "Listening…" immediately when live transcription starts.
 - About tab reads the version from the app bundle.
 - Startup log line reporting whether Accessibility permission is granted.
-- `CHANGELOG.md`.
+- `CHANGELOG.md` and a GitHub Actions release workflow that builds Apple silicon and Intel DMGs and attaches them to the release.
 
 ### Changed
 - Settings → API provider picker is now three choices: OpenAI, Azure OpenAI, Azure Cognitive Services, each showing only its own fields.
@@ -23,6 +23,7 @@ All notable changes to Dictum are documented here. Versions follow [Semantic Ver
 
 ### Fixed
 - App bundle always reported version 0.1.0 because `Info.plist` hardcoded it.
+- `.env.local` keys were inlined into production builds; `VITE_*` fallbacks now apply to dev builds only.
 
 ## [0.1.0]
 

@@ -7,8 +7,12 @@ import { useSettingsStore } from "./store/settingsStore";
 import { invoke } from "@tauri-apps/api/core";
 import type { ApiConfig, Settings } from "./types/settings";
 
-/** Merges VITE_* env fallbacks before pushing config to Rust. */
-function pushApiConfig(api: ApiConfig) {
+/**
+ * Applies VITE_* env fallbacks (from `.env.local`). Dev builds only: Vite inlines
+ * VITE_* values into the bundle, so release builds must not reference them or
+ * local keys would ship inside the app.
+ */
+function withEnvFallbacks(api: ApiConfig): ApiConfig {
   const config = { ...api };
   // OpenAI env fallback
   if (!config.openai.apiKey && import.meta.env.VITE_OPENAI_API_KEY) {
@@ -46,6 +50,12 @@ function pushApiConfig(api: ApiConfig) {
   if (import.meta.env.VITE_AZURE_SPEECH_API_VERSION) {
     config.azure = { ...config.azure, speechApiVersion: import.meta.env.VITE_AZURE_SPEECH_API_VERSION };
   }
+  return config;
+}
+
+/** Pushes the API config (plus dev-only env fallbacks) to Rust. */
+function pushApiConfig(api: ApiConfig) {
+  const config = import.meta.env.DEV ? withEnvFallbacks(api) : { ...api };
   // Auto-select azure provider if azure keys are set but no explicit provider chosen via UI
   if (
     config.provider === "openai" &&

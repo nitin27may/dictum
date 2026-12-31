@@ -195,8 +195,10 @@ function resolveOpenAIKey(config: ApiConfig): string {
   if (config.openai.apiKey) {
     return config.openai.apiKey;
   }
-  // 2. Env variable (Vite exposes VITE_* at build time)
-  const envKey = import.meta.env.VITE_OPENAI_API_KEY as string | undefined;
+  // 2. Env variable — dev builds only, so release bundles never inline the key
+  const envKey = import.meta.env.DEV
+    ? (import.meta.env.VITE_OPENAI_API_KEY as string | undefined)
+    : undefined;
   if (envKey) {
     return envKey;
   }

@@ -72,9 +72,9 @@ pnpm install
 
 ### Configure API keys
 
-**Option A — environment variable (dev)**
+**Option A — environment variable (dev only)**
 
-Create `.env.local` in the project root:
+Create `.env.local` in the project root. These values are used only by `pnpm run tauri dev`; production builds (`tauri build`) ignore them so keys are never bundled into the app — configure release builds in Settings → API.
 
 ```env
 # OpenAI
@@ -117,7 +117,11 @@ To install or upgrade, quit Dictum, open the `.dmg`, drag Dictum onto Applicatio
 
 ### Releasing a new version
 
-Bump the version in `src-tauri/tauri.conf.json` (the source for the app bundle and the About tab), `src-tauri/Cargo.toml` and `package.json`, and add an entry to [`CHANGELOG.md`](CHANGELOG.md). Don't hardcode `CFBundleShortVersionString`/`CFBundleVersion` in `src-tauri/Info.plist` — Tauri fills them from `tauri.conf.json`.
+1. Bump the version in `src-tauri/tauri.conf.json` (the source for the app bundle and the About tab), `src-tauri/Cargo.toml` and `package.json`, and add an entry to [`CHANGELOG.md`](CHANGELOG.md). Don't hardcode `CFBundleShortVersionString`/`CFBundleVersion` in `src-tauri/Info.plist` — Tauri fills them from `tauri.conf.json`.
+2. Commit, then publish a GitHub Release with tag `vX.Y.Z` (matching the version).
+3. The [Release workflow](.github/workflows/release.yml) builds Apple silicon and Intel DMGs on GitHub's macOS runners and attaches them to the release. To (re)build an existing release, run it manually from Actions → Release → Run workflow with the tag.
+
+Upload only CI-built DMGs to releases. Builds are ad-hoc signed and not notarized, so users must right-click → Open (or remove the quarantine attribute) on first launch.
 
 ---
 
@@ -257,6 +261,8 @@ cargo test
 ```
 
 ### Environment variables
+
+Dev-only fallbacks (`pnpm run tauri dev`) for values not set in Settings. Release builds ignore them.
 
 | Variable | Purpose |
 |----------|---------|
